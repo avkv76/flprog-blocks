@@ -1,0 +1,1470 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>FLProg .ubi Генератор v4</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Segoe UI,Arial,sans-serif;background:#1e1e2e;color:#cdd6f4;height:100vh;display:flex;flex-direction:column}
+header{padding:10px 16px;background:#181825;border-bottom:1px solid #313244;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header h1{font-size:16px;color:#89b4fa}
+header .hint{font-size:12px;color:#a6adc8}
+main{flex:1;display:flex;min-height:0}
+#left{flex:1;display:flex;flex-direction:column;border-right:1px solid #313244;min-width:0}
+#right{width:360px;display:flex;flex-direction:column;padding:12px;gap:10px;overflow-y:auto}
+textarea{flex:1;background:#11111b;color:#a6e3a1;border:none;padding:12px;font-family:Consolas,monospace;font-size:13px;resize:none;outline:none;tab-size:2}
+button{background:#89b4fa;color:#11111b;border:none;padding:10px 14px;border-radius:6px;font-size:14px;font-weight:600;cursor:pointer}
+button:hover{background:#74c7ec}
+button.sec{background:#313244;color:#cdd6f4}
+button.sec:hover{background:#45475a}
+#log{background:#11111b;border-radius:6px;padding:10px;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;flex:1;overflow-y:auto;min-height:120px}
+.ok{color:#a6e3a1}.err{color:#f38ba8}.warn{color:#f9e2af}
+label{font-size:12px;color:#a6adc8}
+input[type=text]{background:#11111b;border:1px solid #313244;color:#cdd6f4;padding:8px;border-radius:6px;width:100%;font-size:13px}
+.row{display:flex;gap:8px}
+.row button{flex:1}
+details{background:#181825;border-radius:6px;padding:8px;margin-top:4px}
+summary{cursor:pointer;font-size:13px;color:#89b4fa}
+details pre{font-size:11px;color:#a6adc8;white-space:pre-wrap;margin-top:8px;max-height:220px;overflow-y:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>FLProg .ubi Генератор v4</h1>
+<span class="hint">JSON → .ubi | все 8 типов | max/min | теги param/pin/var/uart/temp/array/input/output/uuid/mbuuid</span>
+</header>
+<main>
+<div id="left"><textarea id="src" spellcheck="false" placeholder="Вставь JSON-манифест сюда или нажми «Пример»..."></textarea></div>
+<div id="right">
+<div class="row">
+<button id="btnGen">Собрать .ubi</button>
+<button id="btnCheck" class="sec">Проверить</button>
+</div>
+<div class="row">
+<button id="btnLoad" class="sec">Загрузить JSON</button>
+<button id="btnDemo" class="sec">Пример</button>
+</div>
+<input type="file" id="fileIn" accept=".json,application/json" style="display:none">
+<label>Имя файла:</label>
+<input type="text" id="fname" value="MyBlock">
+<div id="log">Готов к работе.
+1. Вставь манифест или нажми «Пример».
+2. «Проверить» — валидация без скачивания.
+3. «Собрать .ubi» — проверка + скачивание.</div>
+<details><summary>Маркеры в коде</summary><pre>{param:Имя}   тег стандартного параметра
+{pin:Имя}     тег физического пина
+{var:Имя}     тег переменной проекта
+{uart:Имя}    тег UART
+{temp:тип}    временная переменная (int/float/byte/bool/string/char/long/ulong)
+{array:Имя}   тег массива
+{input:Имя}   тег входа
+{output:Имя}  тег выхода
+{uuid}        ID экземпляра блока
+{mbuuid}      уникальное число мультиблока</pre></details>
+<details><summary>Типы данных</summary><pre>bool byte char int long ulong float string</pre></details>
+<details><summary>Параметры</summary><pre>species: input / combo / radio / checkbox
+kind: standard (по умолч.) / pin / variable / uart / array
+input: default, min, max
+combo/radio: choices:[{text,value}], defaultIndex
+pin: filter (digital_input/digital_output/analog_input/analog_output/interrupt/pwm)
+variable: filters:[типы]
+uart: exclusive, responsibility, uartTag (N0/N1/name/flpName)
+array: size, filters:[типы], arrayTag (name/type/size/readFunction/writeFunction)
+visibleIf: {mode:"true"/"false", condition:"Имя условия"}
+noBrackets: true — вставка без скобок</pre></details>
+<details><summary>Условия</summary><pre>parts: [{param:"Имя", op:"==", value:значение}, ...]
+ops: ["and","or","xor"] между parts
+Группа (скобки): {"group":{parts:[...],ops:[...]}, "not":true}
+Операторы сравнения: == != > < >= <=</pre></details>
+<details><summary>Структура манифеста</summary><pre>meta: {folderName, info}
+commonParameters: [...]
+commonConditions: [...]
+commonCode: {declare:{start:[],stop:[]}, setup:{...},
+             loop:{start,stop,insert}, function:{code:[]}}
+libraries: [{name, files:{"путь":"содержимое"}}]
+folders: [{name, blocks:[имена]}]
+blocks: [{name, label, info, useOnce, libraries,
+  parameters, instanceParameters,
+  conditions, instanceConditions,
+  inputs, outputs, commonCode, instanceCode}]</pre></details>
+</div>
+</main>
+<script>
+"use strict";
+
+// ============================================================
+// SIXX сериализация
+// ============================================================
+
+const ESCAPE_MAP = {
+  "&": "&amp;", "<": "&lt;", ">": "&gt;",
+  '"': "&quot;", "'": "&apos;",
+  "!": "&#33;", "#": "&#35;", "(": "&#40;", ")": "&#41;",
+  "*": "&#42;", ",": "&#44;"
+};
+
+function escapeXml(s) {
+  let out = "";
+  for (const ch of s) {
+    out += (ESCAPE_MAP[ch] !== undefined ? ESCAPE_MAP[ch] : ch);
+  }
+  return out;
+}
+
+class SixxNode {
+  constructor(typeName, envName = "Arduino", opts = {}) {
+    this.typeName = typeName;
+    this.envName = envName;
+    this.fields = [];
+    this.textValue = (opts.text !== undefined) ? opts.text : null;
+    this.selfClose = !!opts.selfClose;
+  }
+  addField(name, child) {
+    this.fields.push([name, child]);
+    return child;
+  }
+}
+
+class SixxSerializer {
+  constructor() {
+    this.idMap = new Map();
+    this.nextId = 0;
+    this.output = [];
+  }
+  getId(node) {
+    if (!this.idMap.has(node)) {
+      this.idMap.set(node, this.nextId);
+      this.nextId++;
+    }
+    return this.idMap.get(node);
+  }
+  emit(root) {
+    this.visit(root, null, 0);
+    return this.output.join("");
+  }
+  visit(node, fieldName, depth) {
+    const pad = "\t".repeat(depth);
+    const alreadySeen = this.idMap.has(node);
+    const sid = this.getId(node);
+    const nameAttr = (fieldName !== null && fieldName !== undefined)
+      ? ' sixx.name="' + fieldName + '"' : "";
+    if (alreadySeen) {
+      this.output.push(pad + '<sixx.object' + nameAttr + ' sixx.idref="' + sid + '" />\r\n');
+      return;
+    }
+    const attrs = ' sixx.id="' + sid + '"' + nameAttr
+      + ' sixx.type="' + node.typeName + '" sixx.env="' + node.envName + '"';
+    if (node.selfClose) {
+      this.output.push(pad + '<sixx.object' + attrs + ' />\r\n');
+      return;
+    }
+    if (node.textValue !== null) {
+      this.output.push(pad + '<sixx.object' + attrs + ' >' + escapeXml(node.textValue) + '</sixx.object>\r\n');
+      return;
+    }
+    if (node.fields.length === 0) {
+      this.output.push(pad + '<sixx.object' + attrs + ' ></sixx.object>\r\n');
+      return;
+    }
+    this.output.push(pad + '<sixx.object' + attrs + ' >\r\n');
+    for (const [fname, child] of node.fields) {
+      this.visit(child, fname, depth + 1);
+    }
+    this.output.push(pad + '</sixx.object>\r\n');
+  }
+}
+// ============================================================
+// Пул разделяемых объектов (строки, символы, типы, цвета)
+// ============================================================
+
+class SharedPool {
+  constructor() {
+    this.emptyString = new SixxNode("String", "Core", { text: "" });
+    this.symbolCache = new Map();
+    this.colorCache = new Map();
+    this.dataTypeCache = new Map();
+    this.trueNode = new SixxNode("True", "Core", { selfClose: true });
+    this.falseNode = new SixxNode("False", "Core", { selfClose: true });
+    this.undefinedNode = new SixxNode("UndefinedObject", "Core", { selfClose: true });
+    this.usedBizIds = new Set();
+    this.bizRng = BigInt(Math.floor(Math.random() * 2147483647)) + 1n;
+    this.intCache = new Map();
+    this.floatCache = new Map();
+  }
+
+  nextBizId() {
+    while (true) {
+      this.bizRng = (1103515245n * this.bizRng + 12345n) % 2147483648n;
+      const v = Number(this.bizRng % 268435455n) + 1;
+      if (!this.usedBizIds.has(v)) {
+        this.usedBizIds.add(v);
+        return v;
+      }
+    }
+  }
+
+  symbol(s) {
+    if (!this.symbolCache.has(s)) {
+      this.symbolCache.set(s, new SixxNode("Symbol", "Core", { text: s }));
+    }
+    return this.symbolCache.get(s);
+  }
+
+  boolean(b) { return b ? this.trueNode : this.falseNode; }
+
+  string(s) {
+    return s === "" ? this.emptyString : new SixxNode("String", "Core", { text: s });
+  }
+
+  integer(v) {
+    v = Math.trunc(v);
+    if (!this.intCache.has(v)) {
+      this.intCache.set(v, new SixxNode("SmallInteger", "Core", { text: String(v) }));
+    }
+    return this.intCache.get(v);
+  }
+
+  floatNumber(v) {
+    const key = Number(v);
+    if (!this.floatCache.has(key)) {
+      this.floatCache.set(key, new SixxNode("Float", "Core", { text: String(key) }));
+    }
+    return this.floatCache.get(key);
+  }
+
+  radixNumber(value, base = 16) {
+    const n = new SixxNode("FLProgNumberRadixAdaptor", "UI");
+    n.addField("value", this.integer(value));
+    n.addField("radix", this.integer(base));
+    return n;
+  }
+
+  color(spec) {
+    if (!this.colorCache.has(spec)) {
+      this.colorCache.set(spec, new SixxNode("ColorValue", "Graphics", { text: spec }));
+    }
+    return this.colorCache.get(spec);
+  }
+
+  dataType(key) {
+    const TABLE = {
+      bool:   ["BooleanDataType", "Graphics.ColorValue black", "r0g0b0"],
+      byte:   ["ByteDataType", null, "purple"],
+      int:    ["IntegerDataType", "Graphics.ColorValue blue", "r0g0b31"],
+      long:   ["LongDataType", null, "olive"],
+      string: ["StringDataType", "Graphics.ColorValue green", "r0g31b0"],
+      char:   ["CharDataType", null, "purple"],
+      float:  ["FloatDataType", null, "brown"],
+      ulong:  ["UnsignedLongDataType", null, "cyan"]
+    };
+    if (!TABLE[key]) throw new Error("Неизвестный тип данных: " + key);
+    if (!this.dataTypeCache.has(key)) {
+      const [baseName, colorSpec, colorSym] = TABLE[key];
+      const n = new SixxNode(baseName + " class", "Arduino");
+      const ic = n.addField("instanceCollection", new SixxNode("OrderedCollection", "Core"));
+      ic.fields.push([null, new SixxNode(baseName, "Arduino")]);
+      if (colorSpec) n.addField("color", this.color(colorSpec));
+      if (colorSym) n.addField("colorSymbol", this.symbol(colorSym));
+      this.dataTypeCache.set(key, n);
+    }
+    return this.dataTypeCache.get(key);
+  }
+
+  richText(s) {
+    if (s === "") return this.emptyString;
+    const t = new SixxNode("Text", "Core");
+    t.addField("string", this.string(s));
+	    const ra = t.addField("runs", new SixxNode("RunArray", "Core"));
+    const runs = ra.addField("runs", new SixxNode("Array", "Core"));
+    runs.fields.push([null, this.integer([...s].length)]);
+    const values = ra.addField("values", new SixxNode("Array", "Core"));
+    values.fields.push([null, this.undefinedNode]);
+    return t;
+  }
+}
+
+// ============================================================
+// Подсветка кода (keys) — инвариант: конкатенация keys == value
+// ============================================================
+
+const TAG_PATTERN = /\{(param|input|output|uuid|mbuuid|pin|var|uart|temp|array):?([^}:]*)(?::([^}]*))?\}/g;
+
+const CPP_KEYWORDS = new Set(["if","else","for","while","do","switch","case","break",
+  "continue","return","void","bool","byte","char","int","long","float","double",
+  "unsigned","signed","const","static","class","struct","new","delete","true","false",
+  "sizeof","typedef"]);
+const CPP_TYPE_WORDS = new Set(["void","bool","byte","char","int","long","float",
+  "double","unsigned","signed"]);
+
+const COLOR_PREPROC = "(Graphics.ColorValue scaledRed: 3019 scaledGreen: 3501 scaledBlue: 96)";
+const COLOR_PLAIN = "Graphics.ColorValue black";
+const COLOR_TYPE = "Graphics.ColorValue blue";
+const COLOR_COMMENT = "(Graphics.ColorValue scaledRed: 0 scaledGreen: 4850 scaledBlue: 5011)";
+
+function buildHighlightKeys(text) {
+  const keys = [];
+  if (text === "") return keys;
+  const tokenRe = /"(?:[^"\\]|\\.)*"|\/\/[^\n]*|#[A-Za-z]+|[A-Za-z_][A-Za-z_0-9]*|[^A-Za-z_"#\/]+|./gs;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    const s = m[0];
+    let c;
+    if (s.startsWith("//")) c = COLOR_COMMENT;
+    else if (s.startsWith("#")) c = COLOR_PREPROC;
+    else if (CPP_KEYWORDS.has(s)) c = CPP_TYPE_WORDS.has(s) ? COLOR_TYPE : COLOR_PREPROC;
+    else c = COLOR_PLAIN;
+    if (keys.length && keys[keys.length - 1][1] === c) {
+      keys[keys.length - 1][0] += s;
+    } else {
+      keys.push([s, c]);
+    }
+  }
+  return keys;
+}
+// ============================================================
+// Builder: манифест -> граф объектов
+// имена полей и методов РАЗНЫЕ (урок v3)
+// ============================================================
+
+const PIN_FILTER_MAP = {
+  digital_input: "DigitalInput",
+  digital_output: "DigitalOutput",
+  analog_input: "AnalogInput",
+  analog_output: "AnalogOutput",
+  interrupt: "Interrupt",
+  pwm: "ShimOutput"
+};
+
+const COMPARE_OP_MAP = {
+  "==": "Equal", "!=": "NotEqual", ">": "More",
+  "<": "Less", ">=": "MoreOrEqual", "<=": "LessOrEqual"
+};
+
+class BlockBuilder {
+  constructor(manifest) {
+    this.manifest = manifest;
+    this.pool = new SharedPool();
+    this.paramNodes = new Map();
+    this.ioNodes = new Map();
+    this.blockNodes = new Map();
+    this.condNodes = new Map();
+    this.ioTagStore = new Map();
+    this.uuidTagStore = new Map();
+    this.mbUuidNode = null;
+    this.extLibIds = new Map();
+    this.tempTagStore = new Map();
+  }
+
+  conditionValue(val, dataType) {
+    const p = this.pool;
+    if (dataType === "bool") return p.boolean(!!val);
+    if (["int", "byte", "long", "ulong"].includes(dataType)) {
+      if (typeof val === "string" && val.toLowerCase().startsWith("0x")) {
+        return p.radixNumber(parseInt(val, 16), 16);
+      }
+      if (val && typeof val === "object" && val.hex !== undefined) {
+        return p.radixNumber(parseInt(String(val.hex), 16), 16);
+      }
+      return p.integer(parseInt(val, 10));
+    }
+    if (dataType === "float") return p.floatNumber(parseFloat(val));
+    return p.string(String(val));
+  }
+
+  choiceValue(v, paramType) {
+    const p = this.pool;
+    if (typeof v === "boolean") return p.boolean(v);
+    if (typeof v === "number" && Number.isInteger(v)) return p.integer(v);
+    if (typeof v === "number") return p.floatNumber(v);
+    if (typeof v === "string" && v.toLowerCase().startsWith("0x") && paramType !== "string") {
+      return p.radixNumber(parseInt(v, 16), 16);
+    }
+    if (v && typeof v === "object" && v.hex !== undefined) {
+      return p.radixNumber(parseInt(String(v.hex), 16), 16);
+    }
+    return p.string(String(v));
+  }
+
+  fillConditionParts(partsNode, condDef, scopeParams) {
+    const p = this.pool;
+    const subs = condDef.parts || [];
+    const ops = condDef.ops || [];
+    const firstOp = new SixxNode("UserCodeMultiBlockConditionOperator", "Arduino");
+    firstOp.addField("id", p.integer(p.nextBizId()));
+    partsNode.fields.push([null, firstOp]);
+    for (let i = 0; i < subs.length; i++) {
+      const s = subs[i];
+      if (s.group !== undefined) {
+        const g = new SixxNode("UserCodeMultiBlockConditionGroup", "Arduino");
+        g.addField("id", p.integer(p.nextBizId()));
+        if (s.name) g.addField("name", p.string(s.name));
+        const gp = g.addField("conditionParts", new SixxNode("OrderedCollection", "Core"));
+        this.fillConditionParts(gp, s.group, scopeParams);
+        g.addField("isNot", p.boolean(!!s.not));
+        partsNode.fields.push([null, g]);
+      } else {
+        partsNode.fields.push([null, this.buildSubCondition(s, scopeParams)]);
+      }
+      const op = new SixxNode("UserCodeMultiBlockConditionOperator", "Arduino");
+      op.addField("id", p.integer(p.nextBizId()));
+      if (i < subs.length - 1) {
+        const ov = (i < ops.length) ? ops[i] : "and";
+        if (!["and", "or", "xor"].includes(ov)) {
+          throw new Error("bad logic operator: " + ov);
+        }
+        op.addField("operator", p.symbol(ov));
+      }
+      partsNode.fields.push([null, op]);
+    }
+  }
+
+  buildCondition(condDef, scopeParams) {
+    const p = this.pool;
+    if (this.condNodes.has(condDef.name)) return this.condNodes.get(condDef.name);
+    const c = new SixxNode("UserCodeMultiBlockCondition", "Arduino");
+    this.condNodes.set(condDef.name, c);
+    c.addField("id", p.integer(p.nextBizId()));
+    c.addField("name", p.string(condDef.name));
+    const parts = c.addField("conditionParts", new SixxNode("OrderedCollection", "Core"));
+    this.fillConditionParts(parts, condDef, scopeParams);
+    return c;
+  }
+
+  buildSubCondition(s, scopeParams) {
+    const p = this.pool;
+    const pdef = scopeParams.get(s.param);
+    if (!pdef) throw new Error("unknown param in condition: " + s.param);
+    const sub = new SixxNode("UserCodeMultiBlockSubCondition", "Arduino");
+    sub.addField("id", p.integer(p.nextBizId()));
+    const dt = pdef.type || "string";
+    sub.addField("value", this.conditionValue(s.value, dt));
+    sub.addField("isNot", p.boolean(!!s.not));
+    sub.addField("operand", this.makeParamTag(pdef));
+    const opName = COMPARE_OP_MAP[s.op || "=="];
+    if (!opName) throw new Error("unknown compare operator: " + s.op);
+    sub.addField("operator",
+      new SixxNode("UserCodeMultiBlockSubCondition" + opName + "Operator class", "Arduino"));
+    sub.addField("valueType", p.dataType(dt));
+    sub.addField("tagIsAvalible", p.trueNode);
+    return sub;
+  }
+
+  makeParamTag(pdef) {
+    const p = this.pool;
+    const name = pdef.name;
+    const kind = pdef.kind || "standard";
+    if (kind === "pin") {
+      const t = new SixxNode("UserCodeMultiBlockUseInCodePhysicalPinParametrTag", "Arduino");
+      t.addField("id", p.integer(p.nextBizId()));
+      t.addField("object", this.paramNodes.get(name));
+      const charName = PIN_FILTER_MAP[pdef.filter || "digital_output"] || "DigitalOutput";
+      t.addField("type",
+        new SixxNode("UserCodeMultiBlockPhysicalPin" + charName + "Characteristic class", "Arduino"));
+      return t;
+    }
+    if (kind === "variable") {
+      const t = new SixxNode("UserCodeMultiBlockUseInCodeVariableParametrTag", "Arduino");
+      t.addField("id", p.integer(p.nextBizId()));
+      t.addField("object", this.paramNodes.get(name));
+      return t;
+    }
+    if (kind === "uart") {
+      const t = new SixxNode("UserCodeMultiBlockUseInCodeUartParametrTag", "Arduino");
+      t.addField("id", p.integer(p.nextBizId()));
+      t.addField("object", this.paramNodes.get(name));
+      t.addField("type", p.symbol(pdef.uartTag || "N0"));
+      return t;
+    }
+    if (kind === "array") {
+      const t = new SixxNode("UserCodeMultiBlockUseInCodeArrayParametrTag", "Arduino");
+      t.addField("id", p.integer(p.nextBizId()));
+      t.addField("object", this.paramNodes.get(name));
+      const at = pdef.arrayTag || "name";
+      if (at !== "name") t.addField("type", p.symbol(at));
+      return t;
+    }
+    const t = new SixxNode("UserCodeMultiBlockUseInCodeStandartParametrTag", "Arduino");
+    t.addField("id", p.integer(p.nextBizId()));
+    t.addField("object", this.paramNodes.get(name));
+    return t;
+  }
+
+  makeIoTag(blockName, ioName) {
+    const p = this.pool;
+    const key = blockName + "|" + ioName;
+    if (!this.ioNodes.has(key)) {
+      throw new Error("unknown input/output: " + blockName + "." + ioName);
+    }
+    const t = new SixxNode("UserCodeMultiBlockUseInCodeInputOutputTag", "Arduino");
+    t.addField("id", p.integer(p.nextBizId()));
+    t.addField("object", this.ioNodes.get(key));
+    if (!this.ioTagStore.has(key)) this.ioTagStore.set(key, []);
+    this.ioTagStore.get(key).push(t);
+    return t;
+  }
+
+  makeUuidTag(blockName) {
+    const p = this.pool;
+    if (!this.uuidTagStore.has(blockName)) {
+      const t = new SixxNode("UserCodeMultiBlockUseInCodeUUIDTag", "Arduino");
+      t.addField("id", p.integer(p.nextBizId()));
+      t.addField("object", this.blockNodes.get(blockName));
+      this.uuidTagStore.set(blockName, t);
+    }
+    return this.uuidTagStore.get(blockName);
+  }
+
+  makeMbUuidTag() {
+    const p = this.pool;
+    if (this.mbUuidNode === null) {
+      const t = new SixxNode("UserCodeMultiBlockUseInCodeMultiBlockUUIDTag", "Arduino");
+      t.addField("id", p.integer(p.nextBizId()));
+      this.mbUuidNode = t;
+    }
+    return this.mbUuidNode;
+  }
+
+  makeTempTag(typeKey) {
+    const p = this.pool;
+    if (!this.tempTagStore.has(typeKey)) {
+      const t = new SixxNode("UserCodeMultiBlockUseInCodeTemporaryVariablesTag", "Arduino");
+      t.addField("id", p.integer(p.nextBizId()));
+      t.addField("type", p.dataType(typeKey));
+      this.tempTagStore.set(typeKey, t);
+    }
+    return this.tempTagStore.get(typeKey);
+  }
+    buildParam(pdef, condScope) {
+    const p = this.pool;
+    const name = pdef.name;
+    if (this.paramNodes.has(name)) return this.paramNodes.get(name);
+    const kind = pdef.kind || "standard";
+
+    if (kind === "pin") {
+      const n = new SixxNode("UserCodeMultiBlockPhysicalPinParametr", "Arduino");
+      this.paramNodes.set(name, n);
+	        n.addField("id", p.integer(p.nextBizId()));
+      n.addField("name", p.string(name));
+      n.addField("description", p.richText(pdef.description || ""));
+      this.addVisibility(n, pdef, condScope);
+      const uf = n.addField("usedFilters", new SixxNode("OrderedCollection", "Core"));
+      const charName = PIN_FILTER_MAP[pdef.filter || "digital_output"] || "DigitalOutput";
+      uf.fields.push([null,
+        new SixxNode("UserCodeMultiBlockPhysicalPin" + charName + "Characteristic class", "Arduino")]);
+      return n;
+    }
+    if (kind === "variable") {
+      const n = new SixxNode("UserCodeMultiBlockVariableParametr", "Arduino");
+      this.paramNodes.set(name, n);
+      n.addField("id", p.integer(p.nextBizId()));
+      n.addField("name", p.string(name));
+      n.addField("description", p.richText(pdef.description || ""));
+      this.addVisibility(n, pdef, condScope);
+      const uf = n.addField("usedFilters", new SixxNode("OrderedCollection", "Core"));
+      for (const ft of (pdef.filters || [])) uf.fields.push([null, p.dataType(ft)]);
+      return n;
+    }
+    if (kind === "uart") {
+      const n = new SixxNode("UserCodeMultiBlockUartParametr", "Arduino");
+      this.paramNodes.set(name, n);
+      n.addField("id", p.integer(p.nextBizId()));
+      n.addField("name", p.string(name));
+      n.addField("description", p.richText(pdef.description || ""));
+      this.addVisibility(n, pdef, condScope);
+      n.addField("isExclusiveUse", p.boolean(pdef.exclusive !== undefined ? !!pdef.exclusive : true));
+      n.addField("responsibility", p.symbol(pdef.responsibility || "project"));
+      return n;
+    }
+    if (kind === "array") {
+      const n = new SixxNode("UserCodeMultiBlockArrayParametr", "Arduino");
+      this.paramNodes.set(name, n);
+      n.addField("id", p.integer(p.nextBizId()));
+      n.addField("name", p.string(name));
+      n.addField("description", p.richText(pdef.description || ""));
+      this.addVisibility(n, pdef, condScope);
+      n.addField("arraySize", p.integer(pdef.size || 4));
+      const uf = n.addField("usedFilters", new SixxNode("OrderedCollection", "Core"));
+      for (const ft of (pdef.filters || ["int"])) uf.fields.push([null, p.dataType(ft)]);
+      return n;
+    }
+
+    const n = new SixxNode("UserCodeMultiBlockStandartParametr", "Arduino");
+    this.paramNodes.set(name, n);
+    n.addField("id", p.integer(p.nextBizId()));
+    n.addField("name", p.string(name));
+    n.addField("description", p.richText(pdef.description || ""));
+    this.addVisibility(n, pdef, condScope);
+    n.addField("type", p.dataType(pdef.type || "string"));
+    n.addField("parametrSpecies", this.buildSpecies(pdef));
+    n.addField("isInsertWithoutBrackets", p.boolean(!!pdef.noBrackets));
+    return n;
+  }
+
+  addVisibility(node, pdef, condScope) {
+    const p = this.pool;
+    const vis = pdef.visibleIf;
+    if (!vis) {
+      node.addField("conditionType", p.symbol("none"));
+      return;
+    }
+    node.addField("conditionType", p.symbol(vis.mode || "true"));
+    const cname = vis.condition;
+    if (cname) {
+      const cnode = condScope.get(cname);
+      if (!cnode) throw new Error("visibleIf: unknown condition: " + cname);
+      node.addField("condition", cnode);
+      node.addField("conditionIsAvalible", p.trueNode);
+    }
+  }
+
+  buildSpecies(pdef) {
+    const p = this.pool;
+    const sp = pdef.species || "input";
+
+    if (sp === "checkbox") {
+      const s = new SixxNode("UserCodeMultiBlockCheckBoxParametrSpecies", "Arduino");
+      s.addField("id", p.integer(p.nextBizId()));
+      s.addField("isEnabledByDefault", p.boolean(!!pdef.default));
+      s.addField("text", p.string(pdef.text || "\u0417\u0430\u0434\u0435\u0439\u0441\u0442\u0432\u043e\u0432\u0430\u043d\u043e"));
+      return s;
+    }
+    if (sp === "combo" || sp === "radio") {
+      const cls = sp === "combo"
+        ? "UserCodeMultiBlockComboBoxParametrSpecies"
+        : "UserCodeMultiBlockRadioButtonParametrSpecies";
+      const s = new SixxNode(cls, "Arduino");
+      s.addField("id", p.integer(p.nextBizId()));
+      const ch = s.addField("choices", new SixxNode("OrderedCollection", "Core"));
+      const defaultIdx = pdef.defaultIndex || 0;
+      const choices = pdef.choices || [];
+      if (sp === "radio" && choices.length > 10) {
+        throw new Error("radio parameter has more than 10 choices");
+      }
+      for (let i = 0; i < choices.length; i++) {
+        const c = choices[i];
+        const cn = new SixxNode("UserCodeMultiBlockComboBoxParametrSpeciesChoice", "Arduino");
+        cn.addField("id", p.integer(p.nextBizId()));
+        const _isDefNode = new SixxNode(null, null, {selfClose: false});
+        _isDefNode.typeName = (i === defaultIdx) ? "True" : "False";
+        _isDefNode.envName = "Core";
+        cn.addField("isDefault", _isDefNode);
+        cn.addField("text", p.string(c.text || ""));
+        cn.addField("value", this.choiceValue(c.value !== undefined ? c.value : "", pdef.type));
+        ch.fields.push([null, cn]);
+      }
+      const bc = s.addField("booleanChoices", new SixxNode("OrderedCollection", "Core"));
+      for (const b of [true, false]) {
+        const cn = new SixxNode("UserCodeMultiBlockComboBoxParametrSpeciesChoice", "Arduino");
+        cn.addField("id", p.integer(p.nextBizId()));
+        const _bcFalseNode = new SixxNode(null, null, {selfClose: false});
+        _bcFalseNode.typeName = "False";
+        _bcFalseNode.envName = "Core";
+        cn.addField("isDefault", _bcFalseNode);
+        const _bcEmptyStr = new SixxNode("String", "Core");
+        cn.addField("text", _bcEmptyStr);
+        cn.addField("value", p.boolean(b));
+        bc.fields.push([null, cn]);
+      }
+      return s;
+    }
+
+    const s = new SixxNode("UserCodeMultiBlockInputFieldParametrSpecies", "Arduino");
+    s.addField("id", p.integer(p.nextBizId()));
+    const dt = pdef.type || "int";
+    if (pdef.default !== undefined) {
+      const d = pdef.default;
+      if (dt === "float") s.addField("defaultValue", p.floatNumber(parseFloat(d)));
+      else if (typeof d === "number") s.addField("defaultValue", p.integer(Math.trunc(d)));
+      else s.addField("defaultValue", p.string(String(d)));
+    }
+    if (pdef.max !== undefined) {
+      const mx = pdef.max;
+      if (dt === "float") s.addField("maximumValue", p.floatNumber(parseFloat(mx)));
+      else s.addField("maximumValue", p.integer(Math.trunc(mx)));
+    }
+    if (pdef.min !== undefined) {
+      const mn = pdef.min;
+      if (dt === "float") s.addField("minimumValue", p.floatNumber(parseFloat(mn)));
+      else s.addField("minimumValue", p.integer(Math.trunc(mn)));
+    }
+    return s;
+  }
+
+  buildIo(blockName, idef, isInput, condScope) {
+    const p = this.pool;
+    const n = new SixxNode("UserCodeMultiBlockInputOutput", "Arduino");
+    this.ioNodes.set(blockName + "|" + idef.name, n);
+    n.addField("id", p.integer(p.nextBizId()));
+    n.addField("isInput", p.boolean(isInput));
+    n.addField("name", p.string(idef.name));
+    n.addField("type", p.dataType(idef.type || "bool"));
+    n.addField("hasVariable", p.boolean(idef.hasVariable !== undefined ? !!idef.hasVariable : true));
+    if (!isInput) {
+      const code = n.addField("code", new SixxNode("OrderedCollection", "Core"));
+      for (const tok of this.tokenizeCode(blockName, idef.code || "")) {
+        code.fields.push([null, tok]);
+      }
+    }
+    n.addField("useInCodeTags", new SixxNode("OrderedCollection", "Core"));
+    const vis = idef.visibleIf;
+    if (vis && vis.condition) {
+      const cnode = condScope.get(vis.condition);
+      if (!cnode) throw new Error("IO visibleIf: unknown condition: " + vis.condition);
+      n.addField("condition", cnode);
+      n.addField("conditionType", p.symbol(vis.mode || "true"));
+      n.addField("label", p.string(idef.label || ""));
+      n.addField("conditionIsAvalible", p.trueNode);
+    } else {
+      n.addField("conditionType", p.symbol("none"));
+      n.addField("label", p.string(idef.label || ""));
+    }
+    return n;
+  }
+    tokenizeCode(blockName, source) {
+    const p = this.pool;
+    const tokens = [];
+    let pos = 0;
+    TAG_PATTERN.lastIndex = 0;
+    let m;
+    while ((m = TAG_PATTERN.exec(source)) !== null) {
+      if (m.index > pos) {
+        tokens.push(this.makePlainToken(source.slice(pos, m.index)));
+      }
+      const kind = m[1];
+      const arg = m[2] || "";
+      let tagNode;
+      if (["param", "pin", "var", "uart", "array"].includes(kind)) {
+        tagNode = this.makeParamTag(this.findParamDef(arg));
+      } else if (kind === "input" || kind === "output") {
+        tagNode = this.makeIoTag(blockName, arg);
+      } else if (kind === "uuid") {
+        tagNode = this.makeUuidTag(blockName);
+      } else if (kind === "mbuuid") {
+        tagNode = this.makeMbUuidTag();
+      } else if (kind === "temp") {
+        tagNode = this.makeTempTag(arg);
+      } else {
+        throw new Error("unknown tag kind: " + kind);
+      }
+      const co = new SixxNode("UserCodeMultiBlockEditorCodeObject", "Arduino");
+      co.addField("value", tagNode);
+      co.addField("type", p.symbol("codeTag"));
+      co.addField("isComment", p.falseNode);
+      co.addField("isTextConstant", p.falseNode);
+      tokens.push(co);
+      pos = m.index + m[0].length;
+    }
+    if (pos < source.length) {
+      tokens.push(this.makePlainToken(source.slice(pos)));
+    }
+    if (!tokens.length) tokens.push(this.makePlainToken(""));
+    return tokens;
+  }
+
+  makePlainToken(text) {
+    const p = this.pool;
+    const co = new SixxNode("UserCodeMultiBlockEditorCodeObject", "Arduino");
+    co.addField("value", p.string(text));
+    co.addField("type", p.symbol("plainText"));
+    co.addField("isComment", p.boolean(text.trimStart().startsWith("//")));
+    const isConst = text.startsWith('"') && text.endsWith('"') && text.length >= 2;
+    if (!isConst) {
+      const keys = co.addField("keys", new SixxNode("OrderedCollection", "Core"));
+      for (const [s, c] of buildHighlightKeys(text)) {
+        const k = new SixxNode("UserCodeMultiBlockEditorCodePlainTextKey", "Arduino");
+        k.addField("string", p.string(s));
+        k.addField("color", p.color(c));
+        keys.fields.push([null, k]);
+      }
+    }
+    co.addField("isTextConstant", p.boolean(isConst));
+    return co;
+  }
+
+  findParamDef(name) {
+    for (const pd of (this.manifest.commonParameters || [])) {
+      if (pd.name === name) return pd;
+    }
+    for (const b of (this.manifest.blocks || [])) {
+	      for (const key of ["parameters", "instanceParameters"]) {
+        for (const pd of (b[key] || [])) {
+          if (pd.name === name) return pd;
+        }
+      }
+    }
+    throw new Error("unknown param: " + name);
+  }
+
+  buildCodeData(codeSrc, isCommon, isMain, blockName) {
+    const p = this.pool;
+    const SECTIONS = [
+      ["declareSection", "UserCodeMultiBlockCodeDataDeclareSection", "declare", ["startPart", "stopPart"]],
+      ["setupSection", "UserCodeMultiBlockCodeDataSetupSection", "setup", ["startPart", "stopPart"]],
+      ["loopSection", "UserCodeMultiBlockCodeDataLoopSection", "loop", ["startPart", "stopPart", "inseptPart"]],
+      ["functionSection", "UserCodeMultiBlockCodeDataFunctionSection", "function", ["codePart"]]
+    ];
+    const POSITIONS = { startPart: "start", stopPart: "stop", inseptPart: "insert", codePart: "neitral" };
+    const cd = new SixxNode("UserCodeMultiBlockCodeData", "Arduino");
+    cd.addField("id", p.integer(p.nextBizId()));
+    const sectionMap = new Map();
+    for (const [fieldName, cls, secName, parts] of SECTIONS) {
+      const sec = cd.addField(fieldName, new SixxNode(cls, "Arduino"));
+      sec.addField("id", p.integer(p.nextBizId()));
+      const secSrc = codeSrc[secName] || {};
+      const partNodes = new Map();
+      for (const partName of parts) {
+        const part = sec.addField(partName, new SixxNode("UserCodeMultiBlockCodePartsLibrary", "Arduino"));
+        part.addField("id", p.integer(p.nextBizId()));
+        const items = part.addField("items", new SixxNode("OrderedCollection", "Core"));
+        part.addField("isCommon", p.boolean(isCommon));
+        part.addField("isMain", p.boolean(isMain));
+        part.addField("position", p.symbol(POSITIONS[partName]));
+        part.addField("section", p.symbol(secName));
+        partNodes.set(partName, items);
+      }
+      sec.addField("isCommon", p.boolean(isCommon));
+      sec.addField("isMain", p.boolean(isMain));
+      const keyMap = { startPart: "start", stopPart: "stop", inseptPart: "insert", codePart: "code" };
+      for (const [partName, items] of partNodes) {
+        for (const el of (secSrc[keyMap[partName]] || [])) {
+          items.fields.push([null,
+            this.buildCodeElement(el, isCommon, isMain, secName, POSITIONS[partName], blockName)]);
+        }
+      }
+      sectionMap.set(fieldName, sec);
+    }
+    // Порядок полей loopSection: id, startPart, stopPart, isCommon, isMain, inseptPart
+    const loopSec = sectionMap.get("loopSection");
+    const lf = new Map(loopSec.fields);
+    loopSec.fields = [
+      ["id", lf.get("id")], ["startPart", lf.get("startPart")], ["stopPart", lf.get("stopPart")],
+      ["isCommon", lf.get("isCommon")], ["isMain", lf.get("isMain")], ["inseptPart", lf.get("inseptPart")]
+    ];
+    // Порядок полей CodeData: id, declareSection, isCommon, setupSection, loopSection, functionSection, isMain
+    const cf = new Map(cd.fields);
+    cd.fields = [
+      ["id", cf.get("id")], ["declareSection", cf.get("declareSection")],
+      ["isCommon", p.boolean(isCommon)],
+      ["setupSection", cf.get("setupSection")], ["loopSection", cf.get("loopSection")],
+      ["functionSection", cf.get("functionSection")], ["isMain", p.boolean(isMain)]
+    ];
+    return cd;
+  }
+
+  buildCodeElement(el, isCommon, isMain, secName, position, blockName) {
+    const p = this.pool;
+    const n = new SixxNode("UserCodeMultiBlockCodePartsInstance", "Arduino");
+    n.addField("id", p.integer(p.nextBizId()));
+    const ct = n.addField("codeText", new SixxNode("OrderedCollection", "Core"));
+    for (const tok of this.tokenizeCode(blockName, el.code || "")) {
+      ct.fields.push([null, tok]);
+    }
+    const cond = el.condition;
+    if (cond) {
+      n.addField("conditionType", p.symbol(el.conditionMode || "true"));
+      const cnode = this.condNodes.get(cond);
+      if (!cnode) throw new Error("unknown condition: " + cond);
+      n.addField("condition", cnode);
+    } else {
+      n.addField("conditionType", p.symbol("none"));
+    }
+    n.addField("codeName", p.string(el.name || ""));
+    n.addField("isCommon", p.boolean(isCommon));
+    n.addField("isMain", p.boolean(isMain));
+    n.addField("position", p.symbol(position));
+    n.addField("section", p.symbol(secName));
+    if (cond) n.addField("conditionIsAvalible", p.trueNode);
+    n.addField("isNotViewInclude", p.boolean(!!el.hideInclude));
+    return n;
+  }
+
+  buildLibrary(cls, items, isCommon, isMain, extraFields) {
+    const p = this.pool;
+    const lib = new SixxNode(cls, "Arduino");
+    lib.addField("id", p.integer(p.nextBizId()));
+    const it = lib.addField("items", new SixxNode("OrderedCollection", "Core"));
+    for (const x of items) it.fields.push([null, x]);
+    lib.addField("isCommon", p.boolean(isCommon));
+    lib.addField("isMain", p.boolean(isMain));
+    if (extraFields) {
+      for (const [k, v] of extraFields) lib.addField(k, v);
+    }
+    return lib;
+  }
+
+  buildExtLib(ldef) {
+    const p = this.pool;
+    const n = new SixxNode("UserCodeMultiBlockExtLib", "Arduino");
+    const bizNode = p.integer(p.nextBizId());
+    this.extLibIds.set(ldef.name, bizNode);
+    n.addField("id", bizNode);
+    const content = n.addField("content", new SixxNode("CodeUserBlockLibrary", "Arduino"));
+    content.addField("directory", this.buildVirtualDir(ldef.name, ldef.files || {}));
+    return n;
+  }
+
+  buildVirtualDir(name, files) {
+    const p = this.pool;
+    const d = new SixxNode("VirtualDirectory", "Arduino");
+    d.addField("name", p.string(name));
+    const contents = d.addField("contents", new SixxNode("OrderedCollection", "Core"));
+    const subdirs = new Map();
+    for (const path of Object.keys(files).sort()) {
+      const data = files[path];
+      const parts = path.split("/");
+      if (parts.length > 1) {
+        const sd = parts.slice(0, -1).join("/");
+        if (!subdirs.has(sd)) subdirs.set(sd, {});
+        subdirs.get(sd)[parts[parts.length - 1]] = data;
+      } else {
+        const f = new SixxNode("VirtualFile", "Arduino");
+        f.addField("name", p.string(path));
+        const bytes = new TextEncoder().encode(String(data));
+        let hex = "";
+        for (const b of bytes) hex += b.toString(16).toUpperCase().padStart(2, "0");
+        f.addField("contents", new SixxNode("ByteArray", "Core", { text: hex }));
+        const extParts = path.split(".");
+        if (extParts.length > 1) f.addField("extension", p.string("." + extParts[extParts.length - 1]));
+        contents.fields.push([null, f]);
+      }
+    }
+    for (const sd of [...subdirs.keys()].sort()) {
+      contents.fields.push([null, this.buildVirtualDir(sd, subdirs.get(sd))]);
+    }
+    return d;
+  }
+
+  applyVisibilityPhase2(pdefs, nodes, condScope) {
+    for (let i = 0; i < pdefs.length; i++) {
+      const pd = pdefs[i];
+      const node = nodes[i];
+      const vis = pd.visibleIf;
+      if (vis) {
+        node.fields = node.fields.filter(([k]) =>
+          !["conditionType", "condition", "conditionIsAvalible"].includes(k));
+        const out = [];
+        for (const [k, v] of node.fields) {
+          out.push([k, v]);
+          if (k === "description") {
+            out.push(["conditionType", this.pool.symbol(vis.mode || "true")]);
+            const cn = vis.condition;
+            if (cn) {
+              const cnode = condScope.get(cn);
+              if (!cnode) throw new Error("visibleIf: unknown condition: " + cn);
+              out.push(["condition", cnode]);
+              out.push(["conditionIsAvalible", this.pool.trueNode]);
+            }
+          }
+        }
+        node.fields = out;
+      }
+    }
+  }
+    buildBlock(bdef, multiParams, multiConds) {
+    const p = this.pool;
+    const name = bdef.name;
+    const b = new SixxNode("UserCodeMultiBlockBlockInstance", "Arduino");
+    this.blockNodes.set(name, b);
+    b.addField("id", p.integer(p.nextBizId()));
+    b.addField("name", p.string(name));
+    b.addField("label", p.string(bdef.label || name));
+
+    const condScope = new Map(multiConds);
+    const paramScope = new Map();
+    for (const pd of (this.manifest.commonParameters || [])) paramScope.set(pd.name, pd);
+    for (const pd of [...(bdef.parameters || []), ...(bdef.instanceParameters || [])]) {
+      paramScope.set(pd.name, pd);
+    }
+
+    const bdefs = bdef.parameters || [];
+    const idefs = bdef.instanceParameters || [];
+    const stripVis = (pd) => Object.assign({}, pd, { visibleIf: null });
+    const bparams = bdefs.map(pd => this.buildParam(stripVis(pd), condScope));
+    const iparams = idefs.map(pd => this.buildParam(stripVis(pd), condScope));
+
+    for (const cdef of [...(bdef.conditions || []), ...(bdef.instanceConditions || [])]) {
+      this.buildCondition(cdef, paramScope);
+      condScope.set(cdef.name, this.condNodes.get(cdef.name));
+    }
+    this.applyVisibilityPhase2(bdefs, bparams, condScope);
+    this.applyVisibilityPhase2(idefs, iparams, condScope);
+
+    const inputs = (bdef.inputs || []).map(d => this.buildIo(name, d, true, condScope));
+    const outputs = (bdef.outputs || []).map(d => this.buildIo(name, d, false, condScope));
+
+    const commonCode = this.buildCodeData(bdef.commonCode || {}, true, false, name);
+    const instCode = this.buildCodeData(bdef.instanceCode || {}, false, false, name);
+
+    b.fields.push(["commonCodeData", commonCode]);
+    b.fields.push(["codeData", instCode]);
+    b.fields.push(["commonParametrsLibrary",
+      this.buildLibrary("UserCodeMultiBlockParametrsLibrary", bparams, true, false)]);
+    b.fields.push(["instanceParametrsLibrary",
+      this.buildLibrary("UserCodeMultiBlockParametrsLibrary", iparams, false, false)]);
+    b.fields.push(["inputsLibrary",
+      this.buildLibrary("UserCodeMultiBlockInputsOutputsLibrary", inputs, false, false,
+        [["isInputs", p.trueNode]])]);
+    b.fields.push(["outputsLibrary",
+      this.buildLibrary("UserCodeMultiBlockInputsOutputsLibrary", outputs, false, false,
+        [["isInputs", p.falseNode]])]);
+
+    const bconds = (bdef.conditions || []).map(c => this.condNodes.get(c.name));
+    const iconds = (bdef.instanceConditions || []).map(c => this.condNodes.get(c.name));
+    b.fields.push(["commonConditionsLibrary",
+      this.buildLibrary("UserCodeMultiBlockConditionsLibrary", bconds, true, false)]);
+    b.fields.push(["instanceConditionsLibrary",
+      this.buildLibrary("UserCodeMultiBlockConditionsLibrary", iconds, false, false)]);
+
+    const view = new SixxNode("UserCodeMultiBlockEditorUserDataParametrsView", "Arduino");
+	    view.addField("id", p.integer(p.nextBizId()));
+    const vitems = view.addField("items", new SixxNode("OrderedCollection", "Core"));
+    for (const pn of [...multiParams, ...bparams, ...iparams]) {
+      const el = new SixxNode("UserCodeMultiBlockEditorUserDataViewTreeElement", "Arduino");
+      el.addField("id", p.integer(p.nextBizId()));
+      el.addField("object", pn);
+      el.addField("altName", p.emptyString);
+      vitems.fields.push([null, el]);
+    }
+    view.addField("blockInstance", b);
+    b.fields.push(["userDataParametrsView", view]);
+    b.fields.push(["isUseItOnce", p.boolean(!!bdef.useOnce)]);
+    const info = bdef.info || "";
+    b.fields.push(["info", info ? p.richText(info) : p.emptyString]);
+    b.fields.push(["nodeId", p.integer(p.nextBizId())]);
+
+    const extids = new SixxNode("OrderedCollection", "Core");
+    for (const ln of (bdef.libraries || [])) {
+      if (!this.extLibIds.has(ln)) throw new Error("unknown library: " + ln);
+      extids.fields.push([null, this.extLibIds.get(ln)]);
+    }
+    b.fields.push(["extLibsIDs", extids]);
+
+    const dll = new SixxNode("UserCodeMultiBlockDinamicLabelsLibrary", "Arduino");
+    dll.addField("id", p.integer(p.nextBizId()));
+    const dllItems = dll.addField("items", new SixxNode("OrderedCollection", "Core"));
+    const dynLabels = bdef.dynamicLabels || [];
+    for (const dl of dynLabels) {
+      const dli = new SixxNode("UserCodeMultiBlockDynamicLabelItem", "Arduino");
+      dli.addField("id", p.integer(p.nextBizId()));
+      dli.addField("conditionType", p.symbol("true"));
+      if (dl.condition && this.condNodes.has(dl.condition)) {
+        dli.addField("condition", this.condNodes.get(dl.condition));
+        dli.addField("conditionIsAvalible", p.trueNode);
+      } else {
+        dli.addField("conditionIsAvalible", p.falseNode);
+      }
+      dli.addField("label", p.string(dl.label || ""));
+      dllItems.fields.push([null, dli]);
+    }
+    dll.addField("isCommon", p.falseNode);
+    dll.addField("isMain", p.falseNode);
+    b.fields.push(["dinmicsLabelsLibrary", dll]);
+    return b;
+  }
+
+  build() {
+    const p = this.pool;
+    const m = this.manifest;
+    const meta = m.meta || {};
+
+    const mpScope = new Map();
+    for (const pd of (m.commonParameters || [])) mpScope.set(pd.name, pd);
+    const multiConds = new Map();
+    const mpdefs = m.commonParameters || [];
+    const multiParams = mpdefs.map(pd =>
+      this.buildParam(Object.assign({}, pd, { visibleIf: null }), multiConds));
+    for (const cdef of (m.commonConditions || [])) {
+      this.buildCondition(cdef, mpScope);
+      multiConds.set(cdef.name, this.condNodes.get(cdef.name));
+    }
+    this.applyVisibilityPhase2(mpdefs, multiParams, multiConds);
+
+    const extlibs = (m.libraries || []).map(ld => this.buildExtLib(ld));
+    const blocks = (m.blocks || []).map(bd => this.buildBlock(bd, multiParams, multiConds));
+    if (!blocks.length) throw new Error("manifest must contain at least one block");
+
+    for (const [key, tags] of this.ioTagStore) {
+      const io = this.ioNodes.get(key);
+      const uct = new Map(io.fields).get("useInCodeTags");
+      for (const t of tags) uct.fields.push([null, t]);
+    }
+
+    const mbCode = this.buildCodeData(m.commonCode || {}, true, true, m.blocks[0].name);
+
+    const bil = new SixxNode("UserCodeMultiBlockBlockInstancesLibrary", "Arduino");
+    bil.addField("id", p.integer(p.nextBizId()));
+    const bit = bil.addField("items", new SixxNode("OrderedCollection", "Core"));
+    const folders = m.folders || [];
+    if (folders.length) {
+      const placed = new Set();
+      for (const fdef of folders) {
+        const fo = new SixxNode("UserCodeMultiBlockLibraryesBlockInstancesFolder", "Arduino");
+        fo.addField("id", p.integer(p.nextBizId()));
+        fo.addField("name", p.string(fdef.name));
+        const fi = fo.addField("items", new SixxNode("OrderedCollection", "Core"));
+        for (const bn of (fdef.blocks || [])) {
+          fi.fields.push([null, this.blockNodes.get(bn)]);
+          placed.add(bn);
+        }
+        bit.fields.push([null, fo]);
+      }
+      for (const bd of m.blocks) {
+        if (!placed.has(bd.name)) bit.fields.push([null, this.blockNodes.get(bd.name)]);
+      }
+    } else {
+      for (const b of blocks) bit.fields.push([null, b]);
+    }
+    bil.addField("isCommon", p.trueNode);
+    bil.addField("isMain", p.trueNode);
+
+    const bv = new SixxNode("UserCodeMultiBlockEditorUserDataBlocksView", "Arduino");
+    bv.addField("id", p.integer(p.nextBizId()));
+    const bvi = bv.addField("items", new SixxNode("OrderedCollection", "Core"));
+    for (const [, node] of bit.fields) {
+      if (node.typeName === "UserCodeMultiBlockLibraryesBlockInstancesFolder") {
+        const vf = new SixxNode("UserCodeMultiBlockEditorUserDataViewTreeFolder", "Arduino");
+        vf.addField("id", p.integer(p.nextBizId()));
+        const vfi = vf.addField("items", new SixxNode("OrderedCollection", "Core"));
+        const nf = new Map(node.fields);
+        vf.addField("name", nf.get("name"));
+        for (const [, bn] of nf.get("items").fields) {
+          const el = new SixxNode("UserCodeMultiBlockEditorUserDataViewTreeElement", "Arduino");
+          el.addField("id", p.integer(p.nextBizId()));
+          el.addField("object", bn);
+          el.addField("altName", p.emptyString);
+          vfi.fields.push([null, el]);
+        }
+        bvi.fields.push([null, vf]);
+      } else {
+        const el = new SixxNode("UserCodeMultiBlockEditorUserDataViewTreeElement", "Arduino");
+        el.addField("id", p.integer(p.nextBizId()));
+        el.addField("object", node);
+        el.addField("altName", p.emptyString);
+        bvi.fields.push([null, el]);
+      }
+    }
+    bv.addField("blockInstanceLibrary", bil);
+    bv.addField("name", p.emptyString);
+    bil.fields.push(["userDataBlocksView", bv]);
+
+    const mb = new SixxNode("UserCodeMultiBlock", "Arduino");
+    mb.addField("id", p.integer(p.nextBizId()));
+    const mpar = mb.addField("mainParametrs", new SixxNode("UserCodeMultiBlockMainParametrs", "Arduino"));
+    mpar.addField("id", p.integer(p.nextBizId()));
+    mpar.addField("folderName", p.string(meta.folderName || ""));
+    const minfo = meta.info || "";
+    mpar.addField("info", minfo ? p.richText(minfo) : p.emptyString);
+    mb.fields.push(["codeData", mbCode]);
+    mb.fields.push(["blockInstancesLibrary", bil]);
+    mb.fields.push(["commonParametrsLibrary",
+      this.buildLibrary("UserCodeMultiBlockParametrsLibrary", multiParams, true, true)]);
+    mb.fields.push(["commonExtLibsLibrary",
+      this.buildLibrary("UserCodeMultiBlockExtLibsLibrary", extlibs, false, false)]);
+    mb.fields.push(["conditionsLibrary",
+      this.buildLibrary("UserCodeMultiBlockConditionsLibrary",
+        (m.commonConditions || []).map(c => this.condNodes.get(c.name)), true, true)]);
+    mb.fields.push(["isAsStandart", p.falseNode]);
+
+    const eps = mb.addField("editorPositionStore",
+      new SixxNode("UserCodeMiltiBlockEditorPositiomStore", "Arduino"));
+    eps.addField("expandElements", new SixxNode("OrderedCollection", "Core"));
+    eps.addField("treeScroolPosition", new SixxNode("Point", "Core", { text: "0@0" }));
+    eps.addField("positionStoreDictionary", new SixxNode("Dictionary", "Core"));
+    eps.addField("isShowServiceInformation", p.trueNode);
+    eps.addField("selectedIdString", p.emptyString);
+    eps.addField("parametrsTreeWidth", p.integer(394));
+    eps.addField("mainWindowDisplayBox",
+      new SixxNode("Rectangle", "Graphics", { text: "1@31 corner: 1115@1039" }));
+    mb.fields.push(["templates", new SixxNode("OrderedCollection", "Core")]);
+
+    const root = new SixxNode("UserCodeMultiBlockBlockLibraryElement", "Arduino");
+    root.fields.push(["mainBlock", mb]);
+    return root;
+  }
+}
+// ============================================================
+// Валидатор
+// ============================================================
+
+function validateXml(xmlText) {
+  const doc = new DOMParser().parseFromString(xmlText, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) {
+    return { errors: ["XML parse error"] };
+  }
+  const errs = [];
+  const objs = [...doc.getElementsByTagName("sixx.object")];
+  const ids = new Map();
+  const refs = [];
+  const seen = new Set();
+  let forward = 0;
+  for (const e of objs) {
+    const sid = e.getAttribute("sixx.id");
+    const ref = e.getAttribute("sixx.idref");
+    if (sid !== null) {
+      if (ids.has(sid)) errs.push("duplicate sixx.id " + sid);
+      ids.set(sid, e);
+      seen.add(sid);
+    }
+    if (ref !== null) {
+      refs.push(ref);
+      if (!seen.has(ref)) forward++;
+    }
+  }
+  for (const r of refs) if (!ids.has(r)) errs.push("dangling idref " + r);
+  if (forward) errs.push(forward + " forward references");
+
+  const F = (el, n) => {
+    for (const c of el.children) {
+      if (c.tagName === "sixx.object" && c.getAttribute("sixx.name") === n) return c;
+    }
+    return null;
+  };
+  const deref = (c) => c === null ? null
+    : (c.getAttribute("sixx.idref") !== null ? ids.get(c.getAttribute("sixx.idref")) : c);
+
+  const SECS = {
+    declareSection: ["startPart", "stopPart"],
+    setupSection: ["startPart", "stopPart"],
+    loopSection: ["startPart", "stopPart", "inseptPart"],
+    functionSection: ["codePart"]
+  };
+  let ncd = 0;
+  for (const e of objs) {
+    if (e.getAttribute("sixx.type") === "UserCodeMultiBlockCodeData") {
+      ncd++;
+      for (const s in SECS) {
+        const sec = F(e, s);
+        if (!sec) { errs.push("CodeData missing " + s); continue; }
+        for (const pn of SECS[s]) {
+          if (!F(sec, pn)) errs.push("section " + s + " missing " + pn);
+        }
+      }
+    }
+  }
+
+  const REQ = ["id","name","label","commonCodeData","codeData","commonParametrsLibrary",
+    "instanceParametrsLibrary","inputsLibrary","outputsLibrary","commonConditionsLibrary",
+    "instanceConditionsLibrary","userDataParametrsView","isUseItOnce","info","nodeId",
+    "extLibsIDs","dinmicsLabelsLibrary"];
+  let nb = 0, mb = null;
+  for (const e of objs) {
+    if (e.getAttribute("sixx.type") === "UserCodeMultiBlock") mb = e;
+  }
+  const mcp = F(mb, "commonParametrsLibrary");
+  const nmulti = [...F(mcp, "items").children].filter(c => c.tagName === "sixx.object").length;
+  for (const e of objs) {
+    if (e.getAttribute("sixx.type") === "UserCodeMultiBlockBlockInstance") {
+      nb++;
+      const names = [...e.children].filter(c => c.tagName === "sixx.object")
+	          .map(c => c.getAttribute("sixx.name"));
+      for (const rq of REQ) {
+        if (!names.includes(rq)) errs.push("block missing field " + rq);
+      }
+      const cp = F(e, "commonParametrsLibrary");
+      const ip = F(e, "instanceParametrsLibrary");
+      const npar = [...F(cp, "items").children].length + [...F(ip, "items").children].length;
+      const v = F(e, "userDataParametrsView");
+      const vi = F(v, "items");
+      const nel = [...vi.children].length;
+      if (nel !== npar + nmulti) {
+        errs.push("view invariant: " + nel + " != " + npar + "+" + nmulti);
+      }
+    }
+  }
+
+  for (const e of objs) {
+    if (e.getAttribute("sixx.type") === "UserCodeMultiBlockInputOutput") {
+      const uct = F(e, "useInCodeTags");
+      const listed = new Set([...uct.children]
+        .map(c => c.getAttribute("sixx.idref") || c.getAttribute("sixx.id")));
+      const actual = new Set();
+      for (const t of objs) {
+        if (t.getAttribute("sixx.type") === "UserCodeMultiBlockUseInCodeInputOutputTag") {
+          const o = F(t, "object");
+          const oid = o.getAttribute("sixx.id") || o.getAttribute("sixx.idref");
+          if (oid === e.getAttribute("sixx.id")) actual.add(t.getAttribute("sixx.id"));
+        }
+      }
+      if (listed.size !== actual.size || [...listed].some(x => !actual.has(x))) {
+        errs.push("IO useInCodeTags incomplete");
+      }
+    }
+  }
+
+  for (const e of objs) {
+    if (e.getAttribute("sixx.type") === "UserCodeMultiBlockEditorCodeObject") {
+      const k = F(e, "keys");
+      const v = F(e, "value");
+      if (k && v && v.getAttribute("sixx.type") === "String") {
+        let concat = "";
+        for (const c of k.children) {
+          const ke = deref(c);
+          const sd = deref(F(ke, "string"));
+          concat += (sd.textContent || "");
+        }
+        if (concat !== (v.textContent || "")) errs.push("keys != value");
+      }
+    }
+  }
+
+  for (const e of objs) {
+    const t = e.getAttribute("sixx.type");
+    if (t === "UserCodeMultiBlockCondition" || t === "UserCodeMultiBlockConditionGroup") {
+      const cp = F(e, "conditionParts");
+      const kinds = [...cp.children].map(c => deref(c).getAttribute("sixx.type"));
+      for (let i = 0; i < kinds.length; i++) {
+        const wantOp = (i % 2 === 0);
+        const isOp = kinds[i] === "UserCodeMultiBlockConditionOperator";
+        if (wantOp !== isOp) { errs.push("condition alternation broken at " + i); break; }
+      }
+      if (kinds.length && kinds[kinds.length - 1] !== "UserCodeMultiBlockConditionOperator") {
+        errs.push("condition must end with Operator");
+      }
+    }
+  }
+
+  return { errors: errs, objects: objs.length, definitions: ids.size,
+           refs: refs.length, codeData: ncd, blocks: nb };
+}
+
+// ============================================================
+// UTF-16 LE + BOM и точка входа генерации
+// ============================================================
+
+function makeUtf16Blob(str) {
+  const buf = new ArrayBuffer(2 + str.length * 2);
+  const view = new DataView(buf);
+  view.setUint8(0, 0xFF);
+  view.setUint8(1, 0xFE);
+  for (let i = 0; i < str.length; i++) {
+    view.setUint16(2 + i * 2, str.charCodeAt(i), true);
+  }
+  return new Blob([buf], { type: "application/octet-stream" });
+}
+
+function generateFromManifest(manifest) {
+  const builder = new BlockBuilder(manifest);
+  const root = builder.build();
+  const xml = new SixxSerializer().emit(root);
+  const report = validateXml(xml);
+  return { xml, report };
+}
+// ============================================================
+// Демо-манифест и интерфейс
+// ============================================================
+
+const DEMO_MANIFEST = {
+  meta: { folderName: "DemoV4", info: "\u0414\u0435\u043c\u043e \u0433\u0435\u043d\u0435\u0440\u0430\u0442\u043e\u0440\u0430 v4." },
+  commonParameters: [], commonConditions: [], commonCode: {}, libraries: [], folders: [],
+  blocks: [{
+    name: "Demo", label: "\u0414\u0435\u043c\u043e v4",
+    info: "\u0414\u0435\u043c\u043e\u043d\u0441\u0442\u0440\u0430\u0446\u0438\u044f \u0432\u043e\u0437\u043c\u043e\u0436\u043d\u043e\u0441\u0442\u0435\u0439 \u0433\u0435\u043d\u0435\u0440\u0430\u0442\u043e\u0440\u0430 v4.",
+    useOnce: false, libraries: [],
+    parameters: [
+      { name: "\u0422\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430", type: "float", species: "input", default: 23.5, min: -40.0, max: 85.0, description: "\u0417\u043d\u0430\u0447\u0435\u043d\u0438\u0435 \u0442\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u044b" },
+      { name: "\u0420\u0435\u0436\u0438\u043c", type: "string", species: "combo", defaultIndex: 0, choices: [{ text: "\u041d\u043e\u0440\u043c\u0430", value: "NORMAL" }, { text: "\u042d\u043a\u043e\u043d\u043e\u043c", value: "ECO" }] },
+      { name: "\u0410\u0434\u0440\u0435\u0441 I2C", type: "string", species: "combo", defaultIndex: 0, noBrackets: true, choices: [{ text: "0x27 (PCF8574)", value: "0x27" }, { text: "0x3F (PCF8574A)", value: "0x3F" }], description: "noBrackets=true \u0442.\u043a. hex-\u043b\u0438\u0442\u0435\u0440\u0430\u043b" },
+      { name: "\u041f\u0438\u043d LED", kind: "pin", filter: "digital_output" },
+      { name: "\u0410\u043a\u0442\u0438\u0432\u0435\u043d", type: "bool", species: "checkbox", default: true, text: "\u0412\u043a\u043b\u044e\u0447\u0438\u0442\u044c" }
+    ],
+    instanceParameters: [{ name: "\u041f\u043e\u0440\u043e\u0433", type: "float", species: "input", default: 30.0, min: -40.0, max: 85.0, visibleIf: { mode: "true", condition: "\u0410\u043a\u0442\u0438\u0432\u0435\u043d" } }],
+    conditions: [],
+    instanceConditions: [{ name: "\u0410\u043a\u0442\u0438\u0432\u0435\u043d", parts: [{ param: "\u0410\u043a\u0442\u0438\u0432\u0435\u043d", op: "==", value: true }] }],
+    inputs: [{ name: "\u0420\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435", type: "bool", label: "EN" }],
+    outputs: [
+      { name: "\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442", type: "float", label: "Q", hasVariable: true, code: "" },
+      { name: "\u0413\u043e\u0442\u043e\u0432", type: "bool", label: "RDY", hasVariable: true, code: "" }
+    ],
+    dynamicLabels: [{ label: "\u0410\u041a\u0422\u0418\u0412\u0415\u041d", condition: "\u0410\u043a\u0442\u0438\u0432\u0435\u043d" }],
+    commonCode: {},
+    instanceCode: {
+      declare: { start: [{ name: "vars", code: "float result_{uuid};\nbool _ready_{uuid};\n" }], stop: [] },
+      setup: { start: [{ name: "init", code: "result_{uuid}=0.0;\n_ready_{uuid}=false;\npinMode({pin:\u041f\u0438\u043d LED},OUTPUT);\n" }], stop: [] },
+      loop: { start: [], stop: [], insert: [
+        { name: "work", condition: "\u0410\u043a\u0442\u0438\u0432\u0435\u043d", conditionMode: "true", code: "if({input:\u0420\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435}){\n  {temp:float}={param:\u0422\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430};\n  result_{uuid}={temp:float};\n  _ready_{uuid}=true;\n  {output:\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442}=result_{uuid};\n  {output:\u0413\u043e\u0442\u043e\u0432}=true;\n  digitalWrite({pin:\u041f\u0438\u043d LED},HIGH);\n}else{\n  _ready_{uuid}=false;\n  {output:\u0413\u043e\u0442\u043e\u0432}=false;\n  digitalWrite({pin:\u041f\u0438\u043d LED},LOW);\n}\n" },
+        { name: "off", condition: "\u0410\u043a\u0442\u0438\u0432\u0435\u043d", conditionMode: "false", code: "_ready_{uuid}=false;\n{output:\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442}=0.0;\n{output:\u0413\u043e\u0442\u043e\u0432}=false;\ndigitalWrite({pin:\u041f\u0438\u043d LED},LOW);\n" }
+      ]},
+      function: { code: [] }
+    }
+  }]
+};
+
+const $ = (id) => document.getElementById(id);
+
+function logMsg(msg, cls) {
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  d.textContent = msg;
+  $("log").appendChild(d);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function clearLog() { $("log").innerHTML = ""; }
+
+function runGenerate(download) {
+  clearLog();
+  try {
+    const t0 = performance.now();
+    const txt = $("src").value.trim();
+    if (!txt) throw new Error("\u041f\u0443\u0441\u0442\u043e\u0439 \u043c\u0430\u043d\u0438\u0444\u0435\u0441\u0442. \u0412\u0441\u0442\u0430\u0432\u044c JSON \u0438\u043b\u0438 \u043d\u0430\u0436\u043c\u0438 \u00ab\u041f\u0440\u0438\u043c\u0435\u0440\u00bb.");
+    let manifest;
+    try { manifest = JSON.parse(txt); }
+    catch (e) { throw new Error("\u041e\u0448\u0438\u0431\u043a\u0430 JSON: " + e.message); }
+    const { xml, report } = generateFromManifest(manifest);
+    const ms = Math.round(performance.now() - t0);
+    if (report.errors && report.errors.length) {
+      logMsg("\u0412\u0410\u041b\u0418\u0414\u0410\u0426\u0418\u042f \u041d\u0415 \u041f\u0420\u041e\u0419\u0414\u0415\u041d\u0410 (" + report.errors.length + " \u043e\u0448\u0438\u0431\u043e\u043a):", "err");
+      for (const e of report.errors) logMsg("  - " + e, "err");
+      logMsg("\u0424\u0430\u0439\u043b \u041d\u0415 \u0441\u043e\u0437\u0434\u0430\u043d. \u0418\u0441\u043f\u0440\u0430\u0432\u044c \u043c\u0430\u043d\u0438\u0444\u0435\u0441\u0442.", "warn");
+      return;
+    }
+    logMsg("\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043f\u0440\u043e\u0439\u0434\u0435\u043d\u0430 \u0437\u0430 " + ms + " \u043c\u0441", "ok");
+    logMsg("\u041e\u0431\u044a\u0435\u043a\u0442\u043e\u0432: " + report.objects + " | \u043e\u043f\u0440\u0435\u0434\u0435\u043b\u0435\u043d\u0438\u0439: " + report.definitions + " | \u0441\u0441\u044b\u043b\u043e\u043a: " + report.refs);
+    logMsg("\u0421\u0435\u043a\u0446\u0438\u0439 \u043a\u043e\u0434\u0430: " + report.codeData + " | \u0431\u043b\u043e\u043a\u043e\u0432: " + report.blocks);
+    if (download) {
+      let fn = $("fname").value.trim() || "MyBlock";
+      if (fn.toLowerCase().endsWith(".ubi")) fn = fn.slice(0, -4);
+      fn = fn.replace(/\s*\(Code\s*-\s*Professional\)\s*$/, "");
+      fn = fn + " (Code - Professional).ubi";
+      const blob = makeUtf16Blob(xml);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fn;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      logMsg("\u0421\u043a\u0430\u0447\u0430\u043d: " + fn + " (" + blob.size + " \u0431\u0430\u0439\u0442, UTF-16 LE)", "ok");
+	        logMsg("\u0418\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u0443\u0439 \u0432 FLProg: \u0431\u0438\u0431\u043b\u0438\u043e\u0442\u0435\u043a\u0430 \u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u0435\u043b\u044c\u0441\u043a\u0438\u0445 \u0431\u043b\u043e\u043a\u043e\u0432 \u2192 \u0438\u043c\u043f\u043e\u0440\u0442.", "warn");
+    }
+  } catch (e) {
+    logMsg("\u041e\u0428\u0418\u0411\u041a\u0410: " + e.message, "err");
+    console.error(e);
+  }
+}
+
+$("btnGen").onclick = () => runGenerate(true);
+$("btnCheck").onclick = () => runGenerate(false);
+$("btnDemo").onclick = () => {
+  $("src").value = JSON.stringify(DEMO_MANIFEST, null, 1);
+  $("fname").value = "DemoV4";
+  clearLog();
+  logMsg("\u041f\u0440\u0438\u043c\u0435\u0440 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d. \u041d\u0430\u0436\u043c\u0438 \u00ab\u0421\u043e\u0431\u0440\u0430\u0442\u044c .ubi\u00bb.", "ok");
+};
+$("btnLoad").onclick = () => $("fileIn").click();
+$("fileIn").onchange = (ev) => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    $("src").value = r.result;
+    $("fname").value = f.name.replace(/\.json$/i, "");
+    clearLog();
+    logMsg("\u0417\u0430\u0433\u0440\u0443\u0436\u0435\u043d: " + f.name, "ok");
+  };
+  r.readAsText(f, "UTF-8");
+  ev.target.value = "";
+};
+</script>
+</body>
+</html>
